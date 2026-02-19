@@ -266,7 +266,7 @@
             height: 2px;
             background: linear-gradient(90deg, var(--brand-primary), var(--brand-secondary));
             transform: translateX(-100%);
-            transition: transform 0.6s cubic-bezier(0.34, 1.56, 0.64, 1);
+            transition: transform 0.6s cubic-bezier(0.34, 1.56, 64, 1);
         }
 
         .card-executive::after {
@@ -1003,6 +1003,7 @@
         let gisInited = false;
         let isDriveAuthenticated = false;
         let driveFileId = localStorage.getItem('renasa_drive_file_id') || null;
+        let restoreAttempted = false;
 
         function loadSavedCredentials() {
             const storedClientId = localStorage.getItem('gdrive_client_id');
@@ -1011,7 +1012,74 @@
             if (storedApiKey) API_KEY = storedApiKey;
         }
 
+        // Función de restauración silenciosa - NUEVA FUNCIÓN
+        async function tryRestoreSession() {
+            if (restoreAttempted) return;
+            restoreAttempted = true;
+
+            console.log("Intentando restauración silenciosa de sesión Drive...");
+
+            const isLinked = localStorage.getItem('is_drive_linked') === 'true';
+            if (!isLinked || !CLIENT_ID || !API_KEY) {
+                console.log("No hay sesión previa para restaurar o credenciales incompletas.");
+                checkDriveAuthStatus();
+                return;
+            }
+
+            // Esperar a que ambas librerías estén listas
+            const waitForLibraries = () => {
+                return new Promise((resolve) => {
+                    const check = () => {
+                        if (gapiInited && gisInited) {
+                            resolve();
+                        } else {
+                            setTimeout(check, 100);
+                        }
+                    };
+                    check();
+                });
+            };
+
+            await waitForLibraries();
+
+            if (!tokenClient) {
+                console.log("Inicializando tokenClient para restauración silenciosa...");
+                tokenClient = google.accounts.oauth2.initTokenClient({
+                    client_id: CLIENT_ID,
+                    scope: SCOPES,
+                    callback: (resp) => {
+                        if (resp.error) {
+                            console.error("Error en restauración silenciosa:", resp.error);
+                            if (resp.error !== 'interaction_required') {
+                                localStorage.setItem('is_drive_linked', 'false');
+                                isDriveAuthenticated = false;
+                            }
+                            checkDriveAuthStatus();
+                            return;
+                        }
+                        gapi.client.setToken(resp);
+                        isDriveAuthenticated = true;
+                        localStorage.setItem('is_drive_linked', 'true');
+                        console.log("Sesión de Drive restaurada exitosamente (silent refresh)");
+                        checkDriveAuthStatus();
+                        notify("Sesión de Drive restaurada automáticamente");
+                        loadFromDrive();
+                    },
+                });
+            }
+
+            // Solicitar token sin interacción del usuario (prompt: 'none')
+            try {
+                tokenClient.requestAccessToken({ prompt: 'none' });
+                console.log("Solicitud de token silenciosa enviada a Google.");
+            } catch (err) {
+                console.error("Error al solicitar token silencioso:", err);
+                checkDriveAuthStatus();
+            }
+        }
+
         function gapiLoaded() {
+            console.log("GAPI cargando...");
             gapi.load('client', initializeGapiClient);
         }
 
@@ -1022,6 +1090,7 @@
                 console.log("GAPI: Esperando API Key manual...");
                 gapiInited = true;
                 checkDriveAuthStatus();
+                tryRestoreSession();
                 return;
             }
 
@@ -1031,33 +1100,28 @@
                     discoveryDocs: [DISCOVERY_DOC],
                 });
                 gapiInited = true;
-                
-                const isLinked = localStorage.getItem('is_drive_linked') === 'true';
-                if (isLinked) {
-                    const token = gapi.client.getToken();
-                    if (!token && tokenClient) {
-                        tokenClient.requestAccessToken({prompt: 'none'});
-                    } else if (token) {
-                        isDriveAuthenticated = true;
-                    }
-                }
-                
-                checkDriveAuthStatus();
+                console.log("GAPI inicializado correctamente");
+
+                // Intentar restauración silenciosa después de inicializar
+                tryRestoreSession();
 
             } catch (err) {
                 console.error("Error initializing GAPI client:", err);
                 gapiInited = true;
                 checkDriveAuthStatus();
+                tryRestoreSession();
             }
         }
 
         function gisLoaded() {
+            console.log("GIS cargando...");
             loadSavedCredentials();
-            
+
             if (!CLIENT_ID) {
                 console.log("GIS: Esperando Client ID manual...");
                 gisInited = true;
                 checkDriveAuthStatus();
+                tryRestoreSession();
                 return;
             }
 
@@ -1083,18 +1147,11 @@
                 },
             });
             gisInited = true;
-            
-            const isLinked = localStorage.getItem('is_drive_linked') === 'true';
-            if (isLinked && gapiInited) {
-                const token = gapi.client.getToken ? gapi.client.getToken() : null;
-                if (!token) {
-                    setTimeout(() => {
-                        if (tokenClient) {
-                            tokenClient.requestAccessToken({prompt: 'none'});
-                        }
-                    }, 500);
-                }
-            }
+            console.log("GIS inicializado correctamente");
+
+            // Intentar restauración silenciosa después de inicializar
+            tryRestoreSession();
+
             checkDriveAuthStatus();
         }
 
@@ -1105,8 +1162,11 @@
             const btnRevoke = document.getElementById('btn-revoke-drive');
             const placeholder = document.getElementById('sync-placeholder');
 
+            // Si las librerías no están listas, mostrar estado de carga
             if (!gapiInited || !gisInited) {
                 console.log("Esperando a que GAPI y GIS estén listos...");
+                if (indicator) indicator.innerHTML = '<span class="text-amber-500 font-black"><i data-lucide="loader-2" class="w-4 h-4 inline mr-1 animate-spin"></i> Inicializando...</span>';
+                if (window.lucide) lucide.createIcons();
                 return;
             }
 
@@ -1170,7 +1230,7 @@
                 notify("⚠️ Error: Ingrese Client ID y API Key primero.");
                 return;
             }
-            
+
             if (gapi.client.getToken && gapi.client.getToken() !== null) {
                 checkDriveAuthStatus();
                 notify("Ya estabas autenticado.");
@@ -1225,7 +1285,7 @@
         window.saveDriveCredentials = function() {
             const newClientId = document.getElementById('config-client-id').value.trim();
             const newApiKey = document.getElementById('config-api-key').value.trim();
-            
+
             if(!newClientId || !newApiKey) {
                 notify("⚠️ Campos vacíos. Ingrese datos válidos.");
                 return;
@@ -1233,7 +1293,7 @@
 
             localStorage.setItem('gdrive_client_id', newClientId);
             localStorage.setItem('gdrive_api_key', newApiKey);
-            
+
             CLIENT_ID = newClientId;
             API_KEY = newApiKey;
 
@@ -1268,7 +1328,7 @@
                     const errorText = await initRes.text();
                     throw new Error(`Error iniciando subida: ${initRes.status} - ${errorText}`);
                 }
-                
+
                 const uploadUrl = initRes.headers.get('Location');
 
                 const uploadRes = await fetch(uploadUrl, {
@@ -1309,7 +1369,7 @@
                     console.log("Token no disponible");
                     return;
                 }
-                
+
                 const accessToken = token.access_token;
                 let url = 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
                 let method = 'POST';
@@ -2333,7 +2393,7 @@
 
     <script>
         // --- FUNCIONES MEJORADAS PARA GUARDAR COLORES (100% ESTABLES) ---
-        
+
         const DEFAULT_UI_CONFIG = {
             primary: '#4f46e5', 
             accent: '#4338ca', 
@@ -2370,16 +2430,16 @@
         window.updateBrandColor = function(key, value, cssVar) {
             // Aplicar el cambio inmediatamente al CSS
             document.documentElement.style.setProperty(cssVar, value);
-            
+
             // Cargar configuración actual
             let config = loadUIConfig();
-            
+
             // Actualizar el valor específico
             config[key] = value;
-            
+
             // Guardar configuración actualizada
             saveUIConfig(config);
-            
+
             // Feedback visual
             const picker = document.getElementById(`ui-${key}`);
             if (picker) {
@@ -2388,19 +2448,19 @@
                     picker.style.transform = 'scale(1)';
                 }, 200);
             }
-            
+
             // Notificar que el color se fijó permanentemente
             notify(`Color ${key} fijado permanentemente`);
         };
 
         window.updateUISetting = function(key, value, cssVar, suffix = '', labelId = null) {
             document.documentElement.style.setProperty(cssVar, suffix === 'x' ? value : value + suffix);
-            
+
             if (labelId) {
                 const label = document.getElementById(labelId);
                 if (label) label.textContent = value + suffix;
             }
-            
+
             let config = loadUIConfig();
             config[key] = value;
             saveUIConfig(config);
@@ -2408,7 +2468,7 @@
 
         function initUICustomization() {
             const config = loadUIConfig();
-            
+
             document.documentElement.style.setProperty('--brand-primary', config.primary);
             document.documentElement.style.setProperty('--brand-secondary', config.accent);
             document.documentElement.style.setProperty('--brand-dark', config.dark);
@@ -2440,7 +2500,7 @@
             safeSetVal('ui-scale', cfg.scale);
             safeSetText('lbl-scale', cfg.scale + 'x');
             safeSetVal('ui-company', cfg.companyName);
-            
+
             const companyLabel = document.getElementById('sidebar-company-name');
             if(companyLabel) companyLabel.textContent = cfg.companyName;
         }
@@ -2458,7 +2518,7 @@
 
         window.resetUICfg = function() {
             saveUIConfig(DEFAULT_UI_CONFIG);
-            
+
             document.documentElement.style.setProperty('--brand-primary', DEFAULT_UI_CONFIG.primary);
             document.documentElement.style.setProperty('--brand-secondary', DEFAULT_UI_CONFIG.accent);
             document.documentElement.style.setProperty('--brand-dark', DEFAULT_UI_CONFIG.dark);
@@ -2467,7 +2527,7 @@
             document.documentElement.style.setProperty('--card-radius', DEFAULT_UI_CONFIG.radius + 'px');
             document.documentElement.style.setProperty('--app-scale', DEFAULT_UI_CONFIG.scale);
             document.documentElement.style.setProperty('--brand-logo-bg', DEFAULT_UI_CONFIG.logoBg);
-            
+
             syncUIInputs(DEFAULT_UI_CONFIG);
             notify("Diseño original restaurado");
         };
@@ -2477,10 +2537,10 @@
             config.bgApp = '#0f172a';
             config.bgCard = '#1e293b';
             saveUIConfig(config);
-            
+
             document.documentElement.style.setProperty('--bg-app', config.bgApp);
             document.documentElement.style.setProperty('--bg-card', config.bgCard);
-            
+
             notify("Modo oscuro activado");
         };
 
@@ -3197,7 +3257,7 @@
 
         window.handleModalFiles = async function(e) {
             if (!activeUploadCategory) return;
-            
+
             if (localStorage.getItem('is_drive_linked') !== 'true') {
                 notify("⚠️ Error: Debe vincular Drive para adjuntar archivos.");
                 e.target.value = '';
@@ -3507,7 +3567,7 @@
 
         window.handlePropFiles = async function(e) {
             const files = Array.from(e.target.files);
-            
+
             if (localStorage.getItem('is_drive_linked') !== 'true') {
                 notify("⚠️ Error: Debe vincular Drive para adjuntar archivos.");
                 e.target.value = '';
@@ -4227,7 +4287,7 @@
 
             const savedClientId = localStorage.getItem('gdrive_client_id');
             const savedApiKey = localStorage.getItem('gdrive_api_key');
-            
+
             if(document.getElementById('config-client-id')) document.getElementById('config-client-id').value = savedClientId || '';
             if(document.getElementById('config-api-key')) document.getElementById('config-api-key').value = savedApiKey || '';
 
